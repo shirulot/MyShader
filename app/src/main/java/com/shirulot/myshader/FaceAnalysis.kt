@@ -31,6 +31,20 @@ object FaceAnalysis {
     private val LEFT_EYE_BOUNDARY_INDICES = intArrayOf(33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246)
     private val RIGHT_EYE_BOUNDARY_INDICES = intArrayOf(263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466)
 
+    // 每侧 9 个上眼睑点 + 5 个眉毛下沿点；Shader 数组长度需与此一致。
+    const val EYESHADOW_POINT_COUNT = 14
+    // 依据 MediaPipe FaceLandmarksConnections 与 canonical_face_model 核对分支。
+    // 按画面左/右命名：先沿上眼睑从外眼角走到内眼角，再沿眉毛下沿返回。
+    // 眉眼之间的连接边由本应用定义，SDK 并未直接提供眼影区域；末点不重复首点。
+    private val LEFT_EYESHADOW_BOUNDARY_INDICES = intArrayOf(
+        33, 246, 161, 160, 159, 158, 157, 173, 133,
+        55, 65, 52, 53, 46,
+    )
+    private val RIGHT_EYESHADOW_BOUNDARY_INDICES = intArrayOf(
+        263, 466, 388, 387, 386, 385, 384, 398, 362,
+        285, 295, 282, 283, 276,
+    )
+
     // 根据 MediaPipe 网格位置选择脸颊中心及其相邻点，仍沿用画面左/右命名。
     // 这是用于腮红椭圆的区域定义，不是 SDK 直接输出的标准腮红范围。
     private const val LEFT_BLUSH_CENTER_INDEX = 50
@@ -109,6 +123,34 @@ object FaceAnalysis {
         val left = calculateFeatureRegion(landmarks, centers.first, LEFT_EYE_BOUNDARY_INDICES)
         val right = calculateFeatureRegion(landmarks, centers.second, RIGHT_EYE_BOUNDARY_INDICES)
         return left to right
+    }
+
+    /** 提取两侧眼影闭合轮廓的原始 UV，不做偏移、扩张或平滑；异常时仅关闭眼影。 */
+    fun calculateEyeshadowContours(landmarks: FloatArray): Pair<FloatArray, FloatArray>? {
+        if (!hasValidLandmarks(landmarks)) return null
+        fun pack(indices: IntArray): FloatArray = FloatArray(indices.size * 2) { offset ->
+            landmarks[indices[offset / 2] * 2 + offset % 2]
+        }
+        val left = pack(LEFT_EYESHADOW_BOUNDARY_INDICES)
+        val right = pack(RIGHT_EYESHADOW_BOUNDARY_INDICES)
+        if (!hasValidEyeshadowContour(left) || !hasValidEyeshadowContour(right)) return null
+        return left to right
+    }
+
+    /** CPU 提取和 GL 保存共用校验，拒绝长度错误、非有限/越界坐标和面积退化。 */
+    fun hasValidEyeshadowContour(points: FloatArray): Boolean {
+        if (points.size != EYESHADOW_POINT_COUNT * 2 || points.any { !it.isFinite() || it !in 0f..1f }) {
+            return false
+        }
+        // 鞋带公式包含末点到首点的闭合边；取绝对值兼容左右两侧相反的绕向。
+        var twiceArea = 0.0
+        for (index in 0 until EYESHADOW_POINT_COUNT) {
+            val next = (index + 1) % EYESHADOW_POINT_COUNT
+            twiceArea += points[index * 2].toDouble() * points[next * 2 + 1] -
+                points[next * 2].toDouble() * points[index * 2 + 1]
+        }
+        // 仅作为接近零面积的数值保护，不用于调节眼影大小。
+        return abs(twiceArea) > 1e-8
     }
 
     /** 用检测到的脸颊中心和周围点计算腮红区域，不再依赖人脸框的固定百分比。 */

@@ -38,6 +38,10 @@ data class ShaderDemo(
     val initialBlushRange: Float = 0.4f,
     // 腮红范围与颜色强度使用独立的控制开关。
     val showBlushRangeControl: Boolean = false,
+    // 眼影默认保留当前混色效果，并与其他妆容强度独立控制。
+    val initialEyeshadowStrength: Float = 1f,
+    // 仅实际使用 eyeshadowStrength 的 Demo 展示眼影滑条。
+    val showEyeshadowStrengthControl: Boolean = false,
 )
 
 /** 一组可展开/收起的 Shader Demo。 */
@@ -50,15 +54,11 @@ data class ShaderDemoGroup(
 /** 集中维护 Demo 顺序，避免首页和渲染页各自保存一份映射。 */
 object ShaderDemoCatalog {
     val standaloneItems: List<ShaderDemo> = listOf(
-        // 当前 main.frag 练习双侧腮红渐变，分别控制腮红强度和着色范围。
+        // 当前 main.frag 只保留坐标和原图采样，尚未形成颜色输出，不展示效果滑条。
         ShaderDemo(
             R.string.demo_passthrough_title,
             R.string.demo_passthrough_description,
             "main.frag",
-            initialBlushStrength = 0f,
-            showBlushStrengthControl = true,
-            initialBlushRange = 0.4f,
-            showBlushRangeControl = true,
         ),
     )
 
@@ -267,15 +267,35 @@ object ShaderDemoCatalog {
                     initialLipstickStrength = 0f,
                     showLipstickStrengthControl = true,
                 ),
-                // Demo 59 将当前 main.frag 的双侧关键点腮红练习保存为独立 Shader。
+                // Demo 59 保存当前 main.frag 的 SDK 双眼椭圆硬边遮罩预览，不展示无效滑条。
                 ShaderDemo(
                     R.string.demo_59_title,
                     R.string.demo_59_description,
-                    "shaders/makeup/demo_59_landmark_dual_cheek_blush_gradient.frag",
-                    initialBlushStrength = 0f,
-                    showBlushStrengthControl = true,
-                    initialBlushRange = 0.4f,
-                    showBlushRangeControl = true,
+                    "shaders/makeup/demo_59_sdk_dual_eye_binary_mask.frag",
+                ),
+                // Demo 60 使用左右眼影轮廓、边界羽化和 eyeshadowStrength 完成混色。
+                ShaderDemo(
+                    R.string.demo_60_title,
+                    R.string.demo_60_description,
+                    "shaders/makeup/demo_60_landmark_eyeshadow_contour_feather.frag",
+                    initialEyeshadowStrength = 1f,
+                    showEyeshadowStrengthControl = true,
+                ),
+                // Demo 61 使用双侧眼影贴图，并通过上眼睑曲线保护眼睑边界。
+                ShaderDemo(
+                    R.string.demo_61_title,
+                    R.string.demo_61_description,
+                    "shaders/makeup/demo_61_dual_eyeshadow_texture_eyelid_protection.frag",
+                    initialEyeshadowStrength = 1f,
+                    showEyeshadowStrengthControl = true,
+                ),
+                // Demo 62 增加亮暗部保护，并在近似线性空间混合眼影颜色。
+                ShaderDemo(
+                    R.string.demo_62_title,
+                    R.string.demo_62_description,
+                    "shaders/makeup/demo_62_eyeshadow_luminance_protection_linear_mix.frag",
+                    initialEyeshadowStrength = 1f,
+                    showEyeshadowStrengthControl = true,
                 ),
             ),
             initiallyExpanded = false,

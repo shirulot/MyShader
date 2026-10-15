@@ -83,6 +83,11 @@ class ShaderDemoActivity : ComponentActivity() {
             EXTRA_INITIAL_BLUSH_RANGE,
             DEFAULT_BLUSH_RANGE,
         ).coerceIn(BLUSH_RANGE_MIN, BLUSH_RANGE_MAX)
+        // 眼影独立控制混色强度，默认 1.00 保持当前练习的输出。
+        val initialEyeshadowStrength = intent.getFloatExtra(
+            EXTRA_INITIAL_EYESHADOW_STRENGTH,
+            DEFAULT_EYESHADOW_STRENGTH,
+        ).coerceIn(EYESHADOW_STRENGTH_MIN, EYESHADOW_STRENGTH_MAX)
         val showWhitenStrengthControl = intent.getBooleanExtra(
             EXTRA_SHOW_WHITEN_STRENGTH_CONTROL,
             false,
@@ -116,6 +121,11 @@ class ShaderDemoActivity : ComponentActivity() {
             EXTRA_SHOW_BLUSH_RANGE_CONTROL,
             false,
         )
+        // 仅由使用眼影强度的 Demo 开启此控件。
+        val showEyeshadowStrengthControl = intent.getBooleanExtra(
+            EXTRA_SHOW_EYESHADOW_STRENGTH_CONTROL,
+            false,
+        )
         val showBlurStrengthControl = intent.getBooleanExtra(
             EXTRA_SHOW_BLUR_STRENGTH_CONTROL,
             false,
@@ -137,7 +147,7 @@ class ShaderDemoActivity : ComponentActivity() {
                 }
             }
         }
-        // 不展示的控件仍使用默认 0.00，避免改变基础或原图直通的默认画面。
+        // 按入口配置初始化各效果参数，与滑条首次显示的数值一致。
         shaderSurfaceView.setWhitenStrength(initialWhitenStrength)
         shaderSurfaceView.setBrightenStrength(initialBrightenStrength)
         shaderSurfaceView.setBlackCircleStrength(initialBlackCircleStrength)
@@ -148,6 +158,8 @@ class ShaderDemoActivity : ComponentActivity() {
         shaderSurfaceView.setBlushStrength(initialBlushStrength)
         // 默认满权重区域延伸到归一化距离 0.40。
         shaderSurfaceView.setBlushRange(initialBlushRange)
+        // 眼影强度独立上传，0.00 为原图，1.00 为完整的当前效果。
+        shaderSurfaceView.setEyeshadowStrength(initialEyeshadowStrength)
         shaderSurfaceView.setBlurStrength(DEFAULT_BLUR_STRENGTH)
         shaderSurfaceView.setSaturationStrength(DEFAULT_SATURATION_STRENGTH)
 
@@ -224,6 +236,10 @@ class ShaderDemoActivity : ComponentActivity() {
             // 范围控件调节满权重区域大小，独立于颜色强度。
             if (showBlushRangeControl) {
                 addBlushRangeControl(this, initialBlushRange)
+            }
+            // 眼影单独调节混色强度。
+            if (showEyeshadowStrengthControl) {
+                addEyeshadowStrengthControl(this, initialEyeshadowStrength)
             }
             if (showBlurStrengthControl) {
                 addBlurStrengthControl(this)
@@ -375,6 +391,8 @@ class ShaderDemoActivity : ComponentActivity() {
                 }
                 val face = FaceAnalysis.calculateFaceRegion(landmarks)
                 val eyes = FaceAnalysis.calculateEyeRegions(landmarks)
+                // 眼影轮廓使用本次检测的原始 UV；退化时仅关闭眼影通道。
+                val eyeshadowContours = FaceAnalysis.calculateEyeshadowContours(landmarks)
                 // 将真实脸颊点转换为左右腮红中心和半径，和其他区域一起提交给 GL 线程。
                 val blush = FaceAnalysis.calculateBlushRegions(landmarks)
                 val lip = FaceAnalysis.calculateLipRegion(landmarks)
@@ -382,7 +400,7 @@ class ShaderDemoActivity : ComponentActivity() {
                 // 保留完整边界点，供 Shader 表现唇峰和内嘴形状。
                 val lipContours = FaceAnalysis.calculateLipContours(landmarks)
                 val slimPairs = FaceAnalysis.calculateSlimFacePairs(landmarks)
-                shaderSurfaceView.setFaceAnalysis(face, eyes, lip, innerLip, slimPairs, lipContours, blush)
+                shaderSurfaceView.setFaceAnalysis(face, eyes, lip, innerLip, slimPairs, lipContours, blush, eyeshadowContours)
                 Log.i("FaceAnalysis", "image=$imageName, pointCount=${landmarks.size / 2}, center=$face")
                 Log.i("FaceAnalysis", "leftEye=${eyes.first}, rightEye=${eyes.second}, lipRegion=$lip, innerLipRegion=$innerLip")
                 Log.i("FaceAnalysis", "leftBlush=${blush.first}, rightBlush=${blush.second}")
@@ -779,6 +797,46 @@ class ShaderDemoActivity : ComponentActivity() {
         )
     }
 
+    /** 眼影滑条以 0.01 步长更新独立强度，保留现有遮罩与羽化计算。 */
+    private fun addEyeshadowStrengthControl(panel: LinearLayout, initialValue: Float) {
+        val strengthText = TextView(this).apply {
+            setTextColor(ContextCompat.getColor(this@ShaderDemoActivity, R.color.shader_demo_text))
+            textSize = 13f
+            text = getString(R.string.shader_demo_eyeshadow_strength_label, initialValue)
+        }
+        val strengthSeekBar = SeekBar(this).apply {
+            max = EYESHADOW_STRENGTH_PROGRESS_MAX
+            progress = eyeshadowStrengthToProgress(initialValue)
+            contentDescription = getString(R.string.shader_demo_eyeshadow_strength_content_description)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                    val value = eyeshadowStrengthFromProgress(progress)
+                    strengthText.text = getString(R.string.shader_demo_eyeshadow_strength_label, value)
+                    // 通过 GL 队列将滑条值传给 eyeshadowStrength。
+                    shaderSurfaceView.setEyeshadowStrength(value)
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
+
+                override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
+            })
+        }
+        panel.addView(
+            strengthText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) },
+        )
+        panel.addView(
+            strengthSeekBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+    }
+
     private fun addBlurStrengthControl(panel: LinearLayout) {
         val strengthText = TextView(this).apply {
             setTextColor(ContextCompat.getColor(this@ShaderDemoActivity, R.color.shader_demo_text))
@@ -967,6 +1025,16 @@ class ShaderDemoActivity : ComponentActivity() {
         (BLUSH_RANGE_MIN + progress * BLUSH_RANGE_STEP)
             .coerceAtMost(BLUSH_RANGE_MAX)
 
+    /** 四舍五入到滑条刻度，避免 0.01 步长的浮点误差导致少一格。 */
+    private fun eyeshadowStrengthToProgress(value: Float): Int =
+        ((value.coerceIn(EYESHADOW_STRENGTH_MIN, EYESHADOW_STRENGTH_MAX) - EYESHADOW_STRENGTH_MIN) /
+                EYESHADOW_STRENGTH_STEP).roundToInt().coerceIn(0, EYESHADOW_STRENGTH_PROGRESS_MAX)
+
+    /** 向右拖动时强度递增，并限制在 0.00 到 1.00。 */
+    private fun eyeshadowStrengthFromProgress(progress: Int): Float =
+        (EYESHADOW_STRENGTH_MIN + progress * EYESHADOW_STRENGTH_STEP)
+            .coerceIn(EYESHADOW_STRENGTH_MIN, EYESHADOW_STRENGTH_MAX)
+
     private fun lipstickStrengthToProgress(value: Float): Int =
         ((value.coerceIn(LIPSTICK_STRENGTH_MIN, LIPSTICK_STRENGTH_MAX) - LIPSTICK_STRENGTH_MIN) /
                 LIPSTICK_STRENGTH_STEP).toInt()
@@ -988,6 +1056,9 @@ class ShaderDemoActivity : ComponentActivity() {
         private const val EXTRA_INITIAL_BLUSH_STRENGTH = "initial_blush_strength"
         // 着色范围与混色强度使用不同字段，避免含义混淆。
         private const val EXTRA_INITIAL_BLUSH_RANGE = "initial_blush_range"
+        // 眼影初值与展示开关独立传递，便于按 Demo 配置。
+        private const val EXTRA_INITIAL_EYESHADOW_STRENGTH = "initial_eyeshadow_strength"
+        private const val EXTRA_SHOW_EYESHADOW_STRENGTH_CONTROL = "show_eyeshadow_strength_control"
         private const val EXTRA_SHOW_WHITEN_STRENGTH_CONTROL = "show_whiten_strength_control"
         private const val EXTRA_SHOW_BRIGHTEN_STRENGTH_CONTROL = "show_brighten_strength_control"
         private const val EXTRA_SHOW_BLACK_CIRCLE_STRENGTH_CONTROL = "show_black_circle_strength_control"
@@ -1042,6 +1113,12 @@ class ShaderDemoActivity : ComponentActivity() {
         private const val BLUSH_RANGE_STEP = 0.01f
         private const val BLUSH_RANGE_PROGRESS_MAX = 60
         private const val DEFAULT_BLUSH_RANGE = 0.4f
+        // 眼影默认保持当前完整效果，滑条允许以 0.01 步长减弱至原图。
+        private const val EYESHADOW_STRENGTH_MIN = 0f
+        private const val EYESHADOW_STRENGTH_MAX = 1f
+        private const val EYESHADOW_STRENGTH_STEP = 0.01f
+        private const val EYESHADOW_STRENGTH_PROGRESS_MAX = 100
+        private const val DEFAULT_EYESHADOW_STRENGTH = 1f
         private const val BLUR_STRENGTH_MIN = 0f
         private const val BLUR_STRENGTH_MAX = 1f
         private const val BLUR_STRENGTH_STEP = 0.01f
@@ -1089,6 +1166,9 @@ class ShaderDemoActivity : ComponentActivity() {
             // 已有 Demo 默认不展示腮红范围控件。
             initialBlushRange: Float = DEFAULT_BLUSH_RANGE,
             showBlushRangeControl: Boolean = false,
+            // 眼影使用独立强度，已有 Demo 默认不展示此滑条。
+            initialEyeshadowStrength: Float = DEFAULT_EYESHADOW_STRENGTH,
+            showEyeshadowStrengthControl: Boolean = false,
         ): Intent = Intent(context, ShaderDemoActivity::class.java).apply {
             putExtra(EXTRA_FRAGMENT_SHADER_ASSET, fragmentShaderAsset)
             putExtra(EXTRA_DEMO_TITLE, demoTitle)
@@ -1111,6 +1191,9 @@ class ShaderDemoActivity : ComponentActivity() {
             putExtra(EXTRA_SHOW_BLUSH_STRENGTH_CONTROL, showBlushStrengthControl)
             putExtra(EXTRA_INITIAL_BLUSH_RANGE, initialBlushRange)
             putExtra(EXTRA_SHOW_BLUSH_RANGE_CONTROL, showBlushRangeControl)
+            // 将眼影的初值和展示开关传到练习页。
+            putExtra(EXTRA_INITIAL_EYESHADOW_STRENGTH, initialEyeshadowStrength)
+            putExtra(EXTRA_SHOW_EYESHADOW_STRENGTH_CONTROL, showEyeshadowStrengthControl)
         }
     }
 }

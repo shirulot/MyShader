@@ -32,6 +32,9 @@
     <string name="shader_demo_lipstick_strength_content_description">口红强度，范围 0.00 到 0.50，步长 0.01</string>
     <string name="shader_demo_blush_strength_label">腮红强度：%1$.2f</string>
     <string name="shader_demo_blush_strength_content_description">腮红强度，范围 0.00 到 0.30，步长 0.01</string>
+    <!-- 眼影强度独立调节，默认值为 1.00，以保留当前混色效果。 -->
+    <string name="shader_demo_eyeshadow_strength_label">眼影强度：%1$.2f</string>
+    <string name="shader_demo_eyeshadow_strength_content_description">眼影强度，范围 0.00 到 1.00，步长 0.01</string>
     <string name="shader_demo_blush_range_label">腮红范围：%1$.2f</string>
     <string name="shader_demo_blush_range_content_description">腮红着色范围，数值越大着色区域越大，范围 0.40 到 1.00，步长 0.01</string>
     <string name="shader_demo_blur_strength_label">磨皮强度：%1$.2f</string>
@@ -52,8 +55,8 @@
         <item quantity="other">%1$d 个 Demo</item>
     </plurals>
 
-    <string name="demo_passthrough_title">原图直通</string>
-    <string name="demo_passthrough_description">用于继续编辑当前 main.frag，练习双侧腮红。腮红强度范围为 0.00 到 0.30，着色范围为 0.40 到 1.00，数值越大着色区域越大。默认强度为 0.00，范围为 0.40。</string>
+    <string name="demo_passthrough_title">main.frag 工作区</string>
+    <string name="demo_passthrough_description">用于继续编辑当前 main.frag。main() 只保留 UV 坐标和原图采样两行，尚未写入 gl_FragColor，当前预览输出不确定且不显示效果滑条。</string>
     <string name="demo_01_title">Demo 1 · 固定红色</string>
     <string name="demo_01_description">保留原图透明度，将每个片元的 RGB 输出为红色。</string>
     <string name="demo_02_title">Demo 2 · UV 红绿渐变</string>
@@ -178,6 +181,12 @@
     <string name="demo_57_description">使用 SDK 外唇和内嘴各 20 个轮廓点判断区域，并按到内外边界的距离羽化，再混合固定口红色；口红滑条范围为 0.00 到 0.50，默认值为 0.00，步长为 0.01。</string>
     <string name="demo_58_title">Demo 58 · 平滑唇形轮廓与边界羽化</string>
     <string name="demo_58_description">将 SDK 外唇和内嘴各 20 个点经 Android 端曲线插值扩为 40 点；Shader 用嘴唇包围盒保护外部像素，再按多边形边界羽化混合固定口红色。口红滑条范围为 0.00 到 0.50，默认值为 0.00，步长为 0.01。</string>
-    <string name="demo_59_title">Demo 59 · 关键点驱动的双侧腮红渐变</string>
-    <string name="demo_59_description">根据脸颊关键点计算左右腮红椭圆中心和半径，并在 Shader 中合并两侧渐变权重。腮红强度范围为 0.00 到 0.30，默认值为 0.00；渐变范围为 0.40 到 1.00，默认值为 0.40。当前复用固定预览色。</string>
+    <string name="demo_59_title">Demo 59 · SDK 双眼椭圆硬边遮罩预览</string>
+    <string name="demo_59_description">根据 SDK 左右眼中心和轮廓半径判断椭圆区域，合并两侧二值权重并以半透明白色预览；不显示未参与输出的效果滑条。</string>
+    <string name="demo_60_title">Demo 60 · 双侧眼影轮廓羽化混色</string>
+    <string name="demo_60_description">Android 根据 Face Landmarker 关键点构建左右各 14 点眼影轮廓；Shader 合并双侧区域并按边界距离羽化，以原图 RGB 平方作为目标色混合。眼影强度滑条范围为 0.00 到 1.00，默认 1.00，步长 0.01。</string>
+    <string name="demo_61_title">Demo 61 · 双侧眼影贴图与上眼睑保护</string>
+    <string name="demo_61_description">分别依据左右眼影轮廓映射贴图 UV，并向各自外眼角扩展 20%；使用 9 个上眼睑关键点计算保护与羽化权重，再结合贴图 alpha 混色。眼影强度范围为 0.00 到 1.00，默认 1.00，步长 0.01。</string>
+    <string name="demo_62_title">Demo 62 · 眼影亮度保护与近似线性混色</string>
+    <string name="demo_62_description">在 Demo 61 的双侧眼影贴图与上眼睑保护基础上，按原图线性亮度降低暗部和高光区域的着色权重，并在近似线性空间混合眼影颜色。眼影强度范围为 0.00 到 1.00，默认 1.00，步长 0.01。</string>
 </resources>

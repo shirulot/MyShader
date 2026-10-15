@@ -49,6 +49,9 @@ class MainActivity : ComponentActivity() {
                     // 着色范围单独传递，数值越大着色区域越大，关键点半径和颜色强度不变。
                     initialBlushRange = demo.initialBlushRange,
                     showBlushRangeControl = demo.showBlushRangeControl,
+                    // 眼影使用独立初值和控件开关，默认保留当前混色效果。
+                    initialEyeshadowStrength = demo.initialEyeshadowStrength,
+                    showEyeshadowStrengthControl = demo.showEyeshadowStrengthControl,
                 ),
             )
         }

@@ -85,6 +85,11 @@ class ShaderSurfaceView(
         queueEvent { shaderRenderer.setBlushStrength(value) }
     }
 
+    // 眼影滑条通过 GL 线程更新独立强度，与其他妆容参数分开保存。
+    fun setEyeshadowStrength(value: Float) {
+        queueEvent { shaderRenderer.setEyeshadowStrength(value) }
+    }
+
     fun setBlushRange(value: Float) {
         // 范围值表示满权重区域大小，单独传入 GL 线程，不与腮红强度共用。
         queueEvent { shaderRenderer.setBlushRange(value) }
@@ -123,9 +128,12 @@ class ShaderSurfaceView(
         slimPairs: List<FaceWarpPair>,
         lipContours: Pair<FloatArray, FloatArray>,
         blush: Pair<FaceFeatureRegion, FaceFeatureRegion>,
+        eyeshadowContours: Pair<FloatArray, FloatArray>?,
     ) {
         queueEvent {
             shaderRenderer.clearFaceAnalysis()
+            // 眼影轮廓与本图检测数据一起更新，独立验证后再启用。
+            shaderRenderer.setEyeshadowContours(eyeshadowContours)
             shaderRenderer.setSlimFacePairs(slimPairs)
             shaderRenderer.setEyeRegions(eyes.first, eyes.second)
             shaderRenderer.setLipRegions(lip)
@@ -179,6 +187,10 @@ private class ShaderRenderer(
 
     private var leftEyeRegion = FaceFeatureRegion(FacePoint(0.36f, 0.41f), FacePoint(0.062f, 0.016f))
     private var rightEyeRegion = FaceFeatureRegion(FacePoint(0.65f, 0.41f), FacePoint(0.062f, 0.016f))
+    // 两侧眼影各保存 14 个原始 UV 点，独立 ready 避免无效轮廓影响其他人脸效果。
+    private val leftEyeshadowPoints = FloatArray(FaceAnalysis.EYESHADOW_POINT_COUNT * 2)
+    private val rightEyeshadowPoints = FloatArray(FaceAnalysis.EYESHADOW_POINT_COUNT * 2)
+    private var eyeshadowReady = false
     private var lipRegion = FaceFeatureRegion(FacePoint(0.50f, 0.62f), FacePoint(0.112f, 0.029f))
     private var innerLipRegion = FaceFeatureRegion(FacePoint(0.50f, 0.62f), FacePoint(0.04f, 0.012f))
     // 左右按画面方向命名；检测前使用安全半径，并由 faceCenterReady 关闭效果。
@@ -210,6 +222,10 @@ private class ShaderRenderer(
 
     private var program = 0
     private var textureId = 0
+    // 眼影素材独立占用纹理单元 1；原图继续使用单元 0。
+    private var eyeshadowTextureId = 0
+    // 缓存当前程序中的采样器位置；未使用眼影贴图的 Shader 返回 -1。
+    private var eyeshadowTextureLocation = -1
     private var image: Bitmap? = null
     private var surfaceWidth = 0
     private var surfaceHeight = 0
@@ -224,6 +240,8 @@ private class ShaderRenderer(
     private var lipstickStrength = DEFAULT_LIPSTICK_STRENGTH
     // 腮红默认关闭，其强度与口红独立保存。
     private var blushStrength = DEFAULT_BLUSH_STRENGTH
+    // 眼影默认保持当前练习的完整混白效果，滑条可独立减弱。
+    private var eyeshadowStrength = DEFAULT_EYESHADOW_STRENGTH
     // 数值越大，满权重区域和可见着色向外扩展，不改变 SDK 关键点计算的半径。
     private var blushRange = DEFAULT_BLUSH_RANGE
 
@@ -232,6 +250,14 @@ private class ShaderRenderer(
     private var blurStrength = DEFAULT_BLUR_STRENGTH
 
     override fun onSurfaceCreated(unused: GL10?, config: EGLConfig?) {
+        // EGL 上下文重建后，旧 GL 句柄已失效；纹理和采样器位置都重新创建。
+        program = 0
+        textureId = 0
+        eyeshadowTextureId = 0
+        eyeshadowTextureLocation = -1
+        image?.recycle()
+        image = null
+
         val clearColor = ContextCompat.getColor(context, R.color.shader_demo_background)
         GLES20.glClearColor(
             Color.red(clearColor) / 255f,
@@ -247,6 +273,11 @@ private class ShaderRenderer(
             program = createProgram(vertexSource, fragmentSource)
             image = loadSourceImage(sourceImageRes)
             textureId = createTexture(image ?: error("测试图片为空"))
+            // 仅为实际采样眼影贴图的 Shader 加载素材，兼容所有旧 Demo。
+            eyeshadowTextureLocation = GLES20.glGetUniformLocation(program, "eyeshadowTexture")
+            if (eyeshadowTextureLocation >= 0) {
+                eyeshadowTextureId = createEyeshadowTexture()
+            }
             updateQuadForAspectRatio()
             postStatus(
                 context.getString(
@@ -255,8 +286,8 @@ private class ShaderRenderer(
                 ),
             )
         } catch (error: Exception) {
-            program = 0
-            textureId = 0
+            // 任一步加载失败时，释放本次已经创建的程序、纹理和 Bitmap。
+            release()
             postStatus(
                 context.getString(
                     R.string.shader_demo_status_error,
@@ -294,6 +325,8 @@ private class ShaderRenderer(
         val lipstickStrengthLocation = GLES20.glGetUniformLocation(program, "lipstickStrength")
         // 旧 Demo 未声明腮红强度时返回 -1，后续跳过上传。
         val blushStrengthLocation = GLES20.glGetUniformLocation(program, "blushStrength")
+        // 旧 Demo 未声明眼影强度时返回 -1，后续安全跳过上传。
+        val eyeshadowStrengthLocation = GLES20.glGetUniformLocation(program, "eyeshadowStrength")
         // 满权重区域大小使用独立接口，旧 Demo 未声明时安全跳过。
         val blushRangeLocation = GLES20.glGetUniformLocation(program, "blushRange")
         val blurStrengthLocation = GLES20.glGetUniformLocation(program, "blurStrength")
@@ -308,6 +341,10 @@ private class ShaderRenderer(
 
         val leftEyeCenterLocation = GLES20.glGetUniformLocation(program, "leftEyeCenter")
         val rightEyeCenterLocation = GLES20.glGetUniformLocation(program, "rightEyeCenter")
+        // 眼影数组从首元素查询；旧 Shader 未声明时返回 -1，安全跳过上传。
+        val leftEyeshadowPointsLocation = GLES20.glGetUniformLocation(program, "leftEyeshadowPoints[0]")
+        val rightEyeshadowPointsLocation = GLES20.glGetUniformLocation(program, "rightEyeshadowPoints[0]")
+        val eyeshadowReadyLocation = GLES20.glGetUniformLocation(program, "eyeshadowReady")
 
         val lipCenterLocation = GLES20.glGetUniformLocation(program, "lipCenter")
         val lipRadiusLocation = GLES20.glGetUniformLocation(program, "lipRadius")
@@ -358,6 +395,13 @@ private class ShaderRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
         GLES20.glUniform1i(textureLocation, 0)
+        // sampler 接收纹理单元编号 1，而不是纹理对象 ID。
+        if (eyeshadowTextureLocation >= 0 && eyeshadowTextureId != 0) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, eyeshadowTextureId)
+            GLES20.glUniform1i(eyeshadowTextureLocation, 1)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        }
         // 只有美白 Demo 声明 whitenStrength；其他 Shader 返回 -1，保持原有行为。
         if (whitenStrengthLocation >= 0) {
             GLES20.glUniform1f(whitenStrengthLocation, whitenStrength)
@@ -387,6 +431,10 @@ private class ShaderRenderer(
         if (blushStrengthLocation >= 0) {
             GLES20.glUniform1f(blushStrengthLocation, blushStrength)
         }
+        // 只向使用 eyeshadowStrength 的 Shader 上传独立眼影强度。
+        if (eyeshadowStrengthLocation >= 0) {
+            GLES20.glUniform1f(eyeshadowStrengthLocation, eyeshadowStrength)
+        }
         // 范围滑条上传满权重区域边界，保留检测得到的中心和半径。
         if (blushRangeLocation >= 0) {
             GLES20.glUniform1f(blushRangeLocation, blushRange)
@@ -413,6 +461,17 @@ private class ShaderRenderer(
         if (rightEyeCenterLocation >= 0) GLES20.glUniform2f(rightEyeCenterLocation, rightEyeRegion.center.x, rightEyeRegion.center.y)
         if (leftEyeRadiusLocation >= 0) GLES20.glUniform2f(leftEyeRadiusLocation, leftEyeRegion.radius.x, leftEyeRegion.radius.y)
         if (rightEyeRadiusLocation >= 0) GLES20.glUniform2f(rightEyeRadiusLocation, rightEyeRegion.radius.x, rightEyeRegion.radius.y)
+        // 每侧上传完整的 14 点边界，Shader 是否使用这些点由当前练习决定。
+        if (leftEyeshadowPointsLocation >= 0) {
+            GLES20.glUniform2fv(leftEyeshadowPointsLocation, FaceAnalysis.EYESHADOW_POINT_COUNT, leftEyeshadowPoints, 0)
+        }
+        if (rightEyeshadowPointsLocation >= 0) {
+            GLES20.glUniform2fv(rightEyeshadowPointsLocation, FaceAnalysis.EYESHADOW_POINT_COUNT, rightEyeshadowPoints, 0)
+        }
+        // 只有当前人脸和两侧轮廓同时有效时，才允许 Shader 显示眼影。
+        if (eyeshadowReadyLocation >= 0) {
+            GLES20.glUniform1f(eyeshadowReadyLocation, if (faceCenterReady && eyeshadowReady) 1f else 0f)
+        }
         if (lipRadiusLocation >= 0) GLES20.glUniform2f(lipRadiusLocation, lipRegion.radius.x, lipRegion.radius.y)
         if (lipCenterLocation >= 0) GLES20.glUniform2f(lipCenterLocation, lipRegion.center.x, lipRegion.center.y)
         if (innerLipRadiusLocation >= 0) GLES20.glUniform2f(innerLipRadiusLocation, innerLipRegion.radius.x, innerLipRegion.radius.y)
@@ -456,11 +515,23 @@ private class ShaderRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glDisableVertexAttribArray(positionLocation)
         GLES20.glDisableVertexAttribArray(textureCoordinateLocation)
+        // 分别解除两个单元的绑定，最后恢复单元 0，供后续切换原图使用。
+        if (eyeshadowTextureId != 0) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        }
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
     }
 
 
     fun release() {
+        // 眼影纹理与原图纹理一起在 GL 线程释放。
+        if (eyeshadowTextureId != 0) {
+            GLES20.glDeleteTextures(1, intArrayOf(eyeshadowTextureId), 0)
+            eyeshadowTextureId = 0
+        }
+        eyeshadowTextureLocation = -1
         if (textureId != 0) {
             GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
             textureId = 0
@@ -514,6 +585,11 @@ private class ShaderRenderer(
         blushStrength = value.coerceIn(MIN_BLUSH_STRENGTH, MAX_BLUSH_STRENGTH)
     }
 
+    // 眼影强度限定在 0 到 1，与页面滑条和 Shader 混色权重保持一致。
+    fun setEyeshadowStrength(value: Float) {
+        eyeshadowStrength = value.coerceIn(MIN_EYESHADOW_STRENGTH, MAX_EYESHADOW_STRENGTH)
+    }
+
     fun setBlushRange(value: Float) {
         // 满权重区域大小限制在 0.40 到 1.00，独立于颜色混合强度。
         blushRange = value.coerceIn(MIN_BLUSH_RANGE, MAX_BLUSH_RANGE)
@@ -564,19 +640,47 @@ private class ShaderRenderer(
         }
     }
 
+    // 教学用 RGBA 眼影素材：保留独立 RGB 和 alpha，供 Shader 学习透明度混合。
+    private fun createEyeshadowTexture(): Int {
+        val options = BitmapFactory.Options().apply {
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            // 避免解码时预乘 alpha，后续由 Shader 的混合权重使用 alpha。
+            inPremultiplied = false
+        }
+        val bitmap = requireNotNull(
+            BitmapFactory.decodeResource(context.resources, R.drawable.lesson_eyeshadow, options),
+        ) { "眼影贴图加载失败" }
+        return try {
+            createTexture(bitmap)
+        } finally {
+            // 上传后像素已交给 GPU，不需要长期保存这张素材的 Bitmap。
+            bitmap.recycle()
+        }
+    }
+
     private fun createTexture(bitmap: Bitmap): Int {
         val texture = IntArray(1)
         GLES20.glGenTextures(1, texture, 0)
         check(texture[0] != 0) { "无法创建 OpenGL 纹理" }
 
+        // 上传时显式使用单元 0，避免新增贴图改变原图切换时的绑定目标。
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture[0])
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
-        return texture[0]
+        try {
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+            return texture[0]
+        } catch (error: Exception) {
+            // 上传失败时句柄还未交给调用方，由本方法回收。
+            GLES20.glDeleteTextures(1, texture, 0)
+            throw error
+        } finally {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+        }
     }
 
     private fun updateQuadForAspectRatio() {
@@ -697,6 +801,24 @@ private class ShaderRenderer(
         this.rightEyeRegion = rightEyeRegion
     }
 
+    /** 先清除旧轮廓，再成组校验和保存，防止切图后沿用上一张图片的眼影。 */
+    fun setEyeshadowContours(contours: Pair<FloatArray, FloatArray>?) {
+        eyeshadowReady = false
+        leftEyeshadowPoints.fill(0f)
+        rightEyeshadowPoints.fill(0f)
+        if (contours == null ||
+            !FaceAnalysis.hasValidEyeshadowContour(contours.first) ||
+            !FaceAnalysis.hasValidEyeshadowContour(contours.second)
+        ) {
+            return
+        }
+
+        // 两侧均有效才写入数组，避免只启用一侧或混用不同检测结果。
+        contours.first.copyInto(leftEyeshadowPoints)
+        contours.second.copyInto(rightEyeshadowPoints)
+        eyeshadowReady = true
+    }
+
 
     fun setLipRegions(lipRegion: FaceFeatureRegion) {
         this.lipRegion = lipRegion
@@ -724,6 +846,10 @@ private class ShaderRenderer(
 
     fun clearFaceAnalysis() {
         faceCenterReady = false
+        // 独立关闭眼影并清空两侧轮廓，切图和检测失败时均安全回退。
+        eyeshadowReady = false
+        leftEyeshadowPoints.fill(0f)
+        rightEyeshadowPoints.fill(0f)
     }
 
     private companion object {
@@ -750,6 +876,10 @@ private class ShaderRenderer(
         const val DEFAULT_BLUSH_STRENGTH = 0f
         const val MIN_BLUSH_STRENGTH = 0f
         const val MAX_BLUSH_STRENGTH = 0.3f
+        // 眼影强度独立维护；默认值 1 保留当前练习的完整效果。
+        const val DEFAULT_EYESHADOW_STRENGTH = 1f
+        const val MIN_EYESHADOW_STRENGTH = 0f
+        const val MAX_EYESHADOW_STRENGTH = 1f
         // 默认满权重区域到归一化距离 0.40，Shader 从此处开始渐变淡出。
         const val DEFAULT_BLUSH_RANGE = 0.4f
         const val MIN_BLUSH_RANGE = 0.4f
